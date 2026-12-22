@@ -8,7 +8,7 @@
     "noNetworkInfo": false,
     "noGetnetworkhashps": true,
     "txfee": 0.0001,
-    "blockTime": 30,
+    "blockTime": 60,
     "explorer": {
         "txURL": "https://explorer.bellcoin.web4u.jp/tx/",
         "blockURL": "https://explorer.bellcoin.web4u.jp/block/"

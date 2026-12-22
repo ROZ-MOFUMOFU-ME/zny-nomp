@@ -232,6 +232,8 @@ export default function (logger, portalConfig, poolConfigs) {
                                                     totalHash: totalHash,
                                                     totalShares: totalShares,
                                                     networkHash: networkHash,
+                                                    // its older name
+                                                    networkSols: networkHash,
                                                     immature:
                                                         balances.totalImmature,
                                                     balance: balances.totalHeld,

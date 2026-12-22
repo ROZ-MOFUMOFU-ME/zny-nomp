@@ -12,6 +12,7 @@ import Website from './libs/website.js';
 import ProfitSwitch from './libs/profitSwitch.js';
 import PriceFeed from './libs/priceFeed.js';
 import algos from 'stratum-pool/lib/algoProperties.js';
+import daemonModule from 'stratum-pool/lib/daemon.js';
 import jsonMinify from 'node-json-minify';
 
 // Set JSON.minify for backward compatibility
@@ -137,11 +138,114 @@ async function init() {
     poolConfigs = buildPoolConfigs();
     spawnPoolWorkers();
     startPaymentProcessor();
-    startWebsite();
+    // the website shows Luck, which needs each chain's block time
+    measureBlockTimes().then(startWebsite);
     startProfitSwitch();
     startPriceFeed();
     startCliListener();
 }
+
+/* A coin file that names no blockTime gets the chain's own: the average spacing of its last 1,000 blocks, asked from the
+   first of the pool's daemons. Luck is worked out with it, so a coin whose blocks do not come at their nominal spacing
+   (a difficulty at its floor, for one) should name none. A PoS/PoW chain is not measured: its PoS blocks would shorten
+   the result. A daemon that does not answer within ten seconds leaves it open, and Luck is then worked out with 90 s. */
+const BLOCK_TIME_SPAN = 1000;
+const measureBlockTime = async function (daemonConfig) {
+    const daemon = new daemonModule.interface(
+        [Object.assign({}, daemonConfig)],
+        function () {}
+    );
+    const ask = function (method, params) {
+        return new Promise(function (resolve, reject) {
+            daemon.cmd(
+                method,
+                params,
+                function (result) {
+                    if (result.error)
+                        reject(
+                            new Error(
+                                method +
+                                    ': ' +
+                                    (result.error.message ||
+                                        JSON.stringify(result.error))
+                            )
+                        );
+                    else resolve(result.response);
+                },
+                true
+            );
+        });
+    };
+    const difficulty = await ask('getdifficulty', []);
+    if (
+        difficulty !== null &&
+        typeof difficulty === 'object' &&
+        'proof-of-stake' in difficulty
+    )
+        throw new Error(
+            'a PoS/PoW chain: write the spacing of its PoW blocks as blockTime into the coin file'
+        );
+    const height = Number(await ask('getblockcount', []));
+    const blocks = Math.min(BLOCK_TIME_SPAN, height - 1);
+    if (!(blocks >= 10))
+        throw new Error('the chain has only ' + height + ' blocks');
+    const timeAt = async function (h) {
+        return Number(
+            (await ask('getblock', [await ask('getblockhash', [h])])).time
+        );
+    };
+    const seconds =
+        ((await timeAt(height)) - (await timeAt(height - blocks))) / blocks;
+    if (!Number.isFinite(seconds) || seconds <= 0)
+        throw new Error('the block times do not add up');
+    return { seconds: Math.round(seconds * 10) / 10, blocks };
+};
+const measureBlockTimes = async function () {
+    await Promise.all(
+        Object.keys(poolConfigs).map(async function (coin) {
+            const pool = poolConfigs[coin];
+            if (
+                Number(pool.coin.blockTime) > 0 ||
+                !Array.isArray(pool.daemons) ||
+                !pool.daemons[0]
+            )
+                return;
+            let timer;
+            try {
+                const measured = await Promise.race([
+                    measureBlockTime(pool.daemons[0]),
+                    new Promise(function (_resolve, reject) {
+                        timer = setTimeout(
+                            reject,
+                            10000,
+                            new Error('no answer in ten seconds')
+                        );
+                    })
+                ]);
+                pool.coin.blockTime = measured.seconds;
+                logger.debug(
+                    'Master',
+                    coin,
+                    'Block time ' +
+                        measured.seconds +
+                        ' s (the last ' +
+                        measured.blocks +
+                        ' blocks)'
+                );
+            } catch (e) {
+                logger.warning(
+                    'Master',
+                    coin,
+                    'Block time not measured (' +
+                        e.message +
+                        '); Luck is worked out with 90 s'
+                );
+            } finally {
+                clearTimeout(timer);
+            }
+        })
+    );
+};
 
 //Read all pool configs from pool_configs and join them with their coin profile
 const buildPoolConfigs = function () {
@@ -668,7 +772,8 @@ const startPaymentProcessor = function () {
 
     const worker = cluster.fork({
         workerType: 'paymentProcessor',
-        pools: JSON.stringify(poolConfigs)
+        pools: JSON.stringify(poolConfigs),
+        portalConfig: JSON.stringify(portalConfig)
     });
     worker.on('exit', function (_code, _signal) {
         logger.error(

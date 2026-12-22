@@ -1,16 +1,48 @@
+import * as StratumUtil from 'stratum-pool/lib/util.js';
 import { createRedisClient, execCommands } from './redisUtil.js';
 
-/*
-This module deals with handling shares when in internal payment processing mode. It connects to a redis
-database and inserts shares with the database structure of:
+// Redis keeps the worker suffix, but the wallet pays the miner. The
+// legacy 40-character mining key must decode to exactly 20 bytes.
+export function payoutAddress(worker, poolAddress) {
+    try {
+        const address = worker.split('.')[0].trim();
+        if (address.length !== 40) return address || null;
+        if (!/^[0-9a-f]{40}$/i.test(address)) return null;
+        // addressFromEx copies only one version byte. The Base58 decoder
+        // used here rejects addresses with a longer prefix.
+        StratumUtil.addressToScript(undefined, poolAddress);
+        return StratumUtil.addressFromEx(poolAddress, address) || null;
+    } catch {
+        return null;
+    }
+}
 
-key: coin_name + ':' + block_height
-value: a hash with..
-        key:
+// HGETALL on a missing key can yield null (old client) or an empty
+// object. A block that pays keeps waiting in pending then; an orphaned or
+// kicked one goes on, as it has nothing to give back. Pair the two replies
+// by index before filtering so a later block never uses the missing block's
+// shares or time.
+export function roundsWithShares(rounds, shares, times, limit, onMissing) {
+    let paying = 0;
+    return rounds.filter((round, i) => {
+        const missing = !shares[i] || !Object.keys(shares[i]).length;
+        if (
+            missing &&
+            round.category !== 'orphan' &&
+            round.category !== 'kicked'
+        ) {
+            onMissing(round);
+            return false;
+        }
+        round.workerShares = shares[i] || {};
+        round.workerTimes = times[i];
+        if (round.category === 'generate' && ++paying > limit)
+            round.category = 'immature';
+        return true;
+    });
+}
 
- */
-
-export default function (logger, poolConfig) {
+export default function (logger, poolConfig, connect = createRedisClient) {
     var redisConfig = poolConfig.redis;
     var coin = poolConfig.coin.name;
 
@@ -19,7 +51,7 @@ export default function (logger, poolConfig) {
     var logComponent = coin;
     var logSubCat = 'Thread ' + (parseInt(forkId) + 1);
 
-    var connection = createRedisClient(redisConfig, function (err) {
+    var connection = connect(redisConfig, function (err) {
         logger.error(
             logSystem,
             logComponent,
@@ -129,11 +161,19 @@ export default function (logger, poolConfig) {
         if (isValidBlock) {
             // roundCurrent is created by the valid-share hincrbyfloat above (a
             // block share is always a valid share), so renaming it within this
-            // same MULTI is safe. timesCurrent is handled below.
+            // same MULTI is safe.
             redisCommands.push([
                 'rename',
                 coin + ':shares:roundCurrent',
                 coin + ':shares:round' + shareData.height
+            ]);
+            // A separate EXISTS can race another host and even let a later
+            // share overtake this block. Like the old pools, move both in
+            // one MULTI. A missing time hash only fails that one RENAME.
+            redisCommands.push([
+                'rename',
+                coin + ':shares:timesCurrent',
+                coin + ':shares:times' + shareData.height
             ]);
             redisCommands.push([
                 'sadd',
@@ -161,9 +201,18 @@ export default function (logger, poolConfig) {
             // node-redis throws an aggregate when some MULTI commands fail; name
             // the offending command(s) instead of the opaque "N commands failed".
             if (err && Array.isArray(err.errorIndexes)) {
+                const failures = err.errorIndexes.filter(function (i) {
+                    const cmd = redisCommands[i];
+                    return !(
+                        cmd?.[0] === 'rename' &&
+                        cmd[1] === coin + ':shares:timesCurrent' &&
+                        err.replies?.[i]?.message === 'ERR no such key'
+                    );
+                });
+                if (!failures.length && err.errorIndexes.length) return;
                 detail +=
                     ' [' +
-                    err.errorIndexes
+                    failures
                         .map(function (i) {
                             var cmd = redisCommands[i]
                                 ? redisCommands[i].join(' ')
@@ -186,28 +235,6 @@ export default function (logger, poolConfig) {
             );
         };
 
-        if (isValidBlock) {
-            // timesCurrent (PPLNT per-worker round time, written by the master
-            // process) may not exist when a block is found -- e.g. a block found
-            // before any non-block share recreated it for the round, or a PROP
-            // pool. RENAME aborts on a missing key, failing just that command in
-            // the MULTI and logging a spurious error, so only snapshot it for the
-            // round when it actually exists.
-            connection
-                .exists(coin + ':shares:timesCurrent')
-                .then(function (exists) {
-                    if (exists) {
-                        redisCommands.push([
-                            'rename',
-                            coin + ':shares:timesCurrent',
-                            coin + ':shares:times' + shareData.height
-                        ]);
-                    }
-                    return execCommands(connection, redisCommands);
-                })
-                .catch(logMultiError);
-        } else {
-            execCommands(connection, redisCommands).catch(logMultiError);
-        }
+        return execCommands(connection, redisCommands).catch(logMultiError);
     };
 }

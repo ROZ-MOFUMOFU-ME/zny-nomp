@@ -4,12 +4,13 @@ import net from 'net';
 import { createRedisClient } from './redisUtil.js';
 
 import MposCompatibility from './mposCompatibility.js';
-import ShareProcessor from './shareProcessor.js';
+import ShareProcessor, { payoutAddress } from './shareProcessor.js';
+import currentPools from './currentPools.js';
 
 export default function (logger) {
     var _this = this;
 
-    var poolConfigs = JSON.parse(process.env.pools);
+    var poolConfigs = currentPools();
     var portalConfig = JSON.parse(process.env.portalConfig);
 
     var forkId = process.env.forkId;
@@ -178,16 +179,21 @@ export default function (logger) {
                 if (poolOptions.validateWorkerUsername !== true)
                     authCallback(true);
                 else {
+                    var name = String(workerName);
                     pool.daemon.cmd(
                         'validateaddress',
-                        [String(workerName).split('.')[0]],
+                        [name.split('.')[0]],
                         function (results) {
                             var isValid =
                                 results.filter(function (r) {
                                     if (r.response) return r.response.isvalid;
                                     return false;
                                 }).length > 0;
-                            authCallback(isValid);
+                            authCallback(
+                                isValid &&
+                                    payoutAddress(name, poolOptions.address) !==
+                                        null
+                            );
                         }
                     );
                 }

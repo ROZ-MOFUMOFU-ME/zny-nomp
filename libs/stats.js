@@ -1,12 +1,13 @@
 import async from 'async';
 import algos from 'stratum-pool/lib/algoProperties.js';
-import { createRedisClient } from './redisUtil.js';
+import { createRedisClient, execCommands } from './redisUtil.js';
 import { parsePriceHash } from './priceProviders.js';
 import {
     sortObjectByProperty,
     roundTo,
     readableSeconds,
     readableHashRateString,
+    networkRateStats,
     sortBlocks,
     sortWorkersByHashrate
 } from './statsUtil.js';
@@ -428,6 +429,55 @@ export default function (logger, portalConfig, poolConfigs) {
         );
     };
 
+    /* <coin>:blocksConfirmed only grows (Susucoin passed 380,000 members), and
+       reading all of it on every stats tick moved terabytes a week from the
+       shared Redis to each pool host. Stats reads <coin>:blocksConfirmedRecent
+       instead: the newest 50 confirmed blocks, scored by height. The paying
+       host's payment processor updates that index in the transaction that
+       confirms a block. Once per coin and process it is filled from the full
+       set (SSCAN, small replies), but only if it holds fewer than 50: doing
+       that at every start kept the website away for up to 84 s. If blocks were
+       ever confirmed without it, delete it and restart a website. */
+    var recentReady = {};
+
+    async function fillRecentConfirmed(client, coin) {
+        var key = coin + ':blocksConfirmedRecent';
+        if ((await client.zCard(key)) >= 50) return;
+        var newest = [];
+        // A plain SSCAN loop: the Sentinel client has no sScanIterator.
+        var cursor = '0';
+        do {
+            var reply = await client.sScan(coin + ':blocksConfirmed', cursor, {
+                COUNT: 10000
+            });
+            cursor = String(reply.cursor);
+            newest = newest.concat(reply.members).sort(sortBlocks).slice(0, 50);
+        } while (cursor !== '0');
+        if (!newest.length) return;
+        var zadd = ['zadd', key];
+        newest.forEach(function (block) {
+            zadd.push(parseInt(block.split(':')[2], 10) || 0, block);
+        });
+        await execCommands(client, [zadd, ['zremrangebyrank', key, 0, -51]]);
+    }
+
+    /* Once per coin and process; a failure is logged and retried next tick. */
+    function fillRecentOnce(client, coin) {
+        if (!recentReady[coin])
+            recentReady[coin] = fillRecentConfirmed(client.client, coin).catch(
+                function (err) {
+                    delete recentReady[coin];
+                    logger.error(
+                        logSystem,
+                        coin,
+                        'could not index the recent confirmed blocks: ' +
+                            JSON.stringify(err.message)
+                    );
+                }
+            );
+        return recentReady[coin];
+    }
+
     this.getGlobalStats = function (callback) {
         var statGatherTime = (Date.now() / 1000) | 0;
 
@@ -459,15 +509,25 @@ export default function (logger, portalConfig, poolConfigs) {
                         .sCard(coin + ':blocksConfirmed')
                         .sCard(coin + ':blocksKicked')
                         .sMembers(coin + ':blocksPending')
-                        .sMembers(coin + ':blocksConfirmed')
+                        .zRange(coin + ':blocksConfirmedRecent', 0, 49, {
+                            REV: true
+                        })
                         .hGetAll(coin + ':shares:roundCurrent')
                         .hGetAll(coin + ':blocksPendingConfirms')
                         .zRange(coin + ':payments', -100, -1)
                         .hGetAll(coin + ':shares:timesCurrent');
                 });
 
-                multi
-                    .exec()
+                // The MULTI is only sent on exec(), so the index it reads is
+                // filled first on the first run.
+                Promise.all(
+                    client.coins.map(function (coin) {
+                        return fillRecentOnce(client, coin);
+                    })
+                )
+                    .then(function () {
+                        return multi.exec();
+                    })
                     .catch(function (err) {
                         logger.error(
                             logSystem,
@@ -497,13 +557,15 @@ export default function (logger, portalConfig, poolConfigs) {
                                             : 0;
                                     }
                                 }
+                                const symbol =
+                                    poolConfigs[
+                                        coinName
+                                    ].coin.symbol.toUpperCase();
                                 var coinStats = {
                                     name: coinName,
                                     blockTime:
                                         poolConfigs[coinName].coin.blockTime,
-                                    symbol: poolConfigs[
-                                        coinName
-                                    ].coin.symbol.toUpperCase(),
+                                    symbol: symbol,
                                     algorithm:
                                         poolConfigs[coinName].coin.algorithm,
                                     hashrates: replies[i + 1],
@@ -523,16 +585,10 @@ export default function (logger, portalConfig, poolConfigs) {
                                         networkBlocks: replies[i + 2]
                                             ? replies[i + 2].networkBlocks || 0
                                             : 0,
-                                        networkHash: replies[i + 2]
-                                            ? replies[i + 2].networkHash || 0
-                                            : 0,
-                                        networkHashString:
-                                            readableHashRateString(
-                                                replies[i + 2]
-                                                    ? replies[i + 2]
-                                                          .networkHash || 0
-                                                    : 0
-                                            ),
+                                        ...networkRateStats(
+                                            replies[i + 2],
+                                            symbol
+                                        ),
                                         networkDiff: replies[i + 2]
                                             ? replies[i + 2].networkDiff || 0
                                             : 0,

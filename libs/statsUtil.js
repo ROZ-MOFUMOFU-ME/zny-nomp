@@ -139,6 +139,22 @@ export function readableHashRateString(hashrate) {
     return hashrate.toFixed(2) + byteUnits[i];
 }
 
+// Only the old Bitzeny writer updates networkSols alone. After a rollback
+// both fields can exist and the other one can be stale.
+export function networkRateStats(stats, symbol) {
+    const rate =
+        (symbol === 'ZNY'
+            ? (stats?.networkSols ?? stats?.networkHash)
+            : (stats?.networkHash ?? stats?.networkSols)) ?? 0;
+    const formatted = readableHashRateString(rate);
+    return {
+        networkHash: rate,
+        networkHashString: formatted,
+        networkSols: rate,
+        networkSolsString: formatted
+    };
+}
+
 /**
  * Comparator that orders Redis block keys ("...:...:height") by height, descending.
  * @param {string} a block key.

@@ -124,11 +124,26 @@ export default function (logger) {
             for (var uid in portalApi.liveStatConnections) {
                 var res = portalApi.liveStatConnections[uid];
                 res.write(statData);
+                res.flush(); // or the compression keeps the end of the message until the next one
             }
         });
     };
 
     setInterval(buildUpdatedWebsite, websiteConfig.stats.updateInterval * 1000);
+
+    // Stats can be minutes apart (updateInterval): a comment every 30 s keeps the streams open in between.
+
+    // EventSource ignores it, and a proxy sees the stream alive.
+
+    setInterval(function () {
+        for (var uid in portalApi.liveStatConnections) {
+            var res = portalApi.liveStatConnections[uid];
+
+            res.write(': keep-alive\n\n');
+
+            res.flush();
+        }
+    }, 30000);
 
     var buildKeyScriptPage = function () {
         async.waterfall(
