@@ -161,17 +161,20 @@ export default function (logger, poolConfig, connect = createRedisClient) {
         if (isValidBlock) {
             // roundCurrent is created by the valid-share hincrbyfloat above (a
             // block share is always a valid share), so renaming it within this
-            // same MULTI is safe.
+            // same MULTI is safe. Two solutions of one height are common where
+            // blocks are easy, and only one of them pays: RENAMENX keeps the
+            // round that the first one closed, and the shares since then count
+            // for the next round. A RENAME here threw the first round away.
             redisCommands.push([
-                'rename',
+                'renamenx',
                 coin + ':shares:roundCurrent',
                 coin + ':shares:round' + shareData.height
             ]);
             // A separate EXISTS can race another host and even let a later
             // share overtake this block. Like the old pools, move both in
-            // one MULTI. A missing time hash only fails that one RENAME.
+            // one MULTI. A missing time hash only fails that one RENAMENX.
             redisCommands.push([
-                'rename',
+                'renamenx',
                 coin + ':shares:timesCurrent',
                 coin + ':shares:times' + shareData.height
             ]);
@@ -204,7 +207,7 @@ export default function (logger, poolConfig, connect = createRedisClient) {
                 const failures = err.errorIndexes.filter(function (i) {
                     const cmd = redisCommands[i];
                     return !(
-                        cmd?.[0] === 'rename' &&
+                        cmd?.[0] === 'renamenx' &&
                         cmd[1] === coin + ':shares:timesCurrent' &&
                         err.replies?.[i]?.message === 'ERR no such key'
                     );

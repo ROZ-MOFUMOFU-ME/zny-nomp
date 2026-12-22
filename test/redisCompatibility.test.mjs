@@ -71,8 +71,8 @@ test('one EXEC saves the legacy block and both snapshots', async (t) => {
         ['hincrbyfloat', 'c:shares:roundCurrent', 'addr.rig', '1.25'],
         ['hincrby', 'c:stats', 'validShares', '1'],
         ['zadd', 'c:hashrate', '1700000000', '1.25:addr.rig:1700000000123'],
-        ['rename', 'c:shares:roundCurrent', 'c:shares:round21'],
-        ['rename', 'c:shares:timesCurrent', 'c:shares:times21'],
+        ['renamenx', 'c:shares:roundCurrent', 'c:shares:round21'],
+        ['renamenx', 'c:shares:timesCurrent', 'c:shares:times21'],
         ['sadd', 'c:blocksPending', 'abc:def:21:addr.rig:1700000000123'],
         ['hincrby', 'c:stats', 'validBlocks', '1']
     ]);
@@ -91,20 +91,54 @@ test('invalid shares update stats and negative hashrate', async () => {
 });
 
 test('only a missing time hash is ignored in MULTI errors', async () => {
-    const time = ['rename', 'c:shares:timesCurrent'];
+    const time = ['renamenx', 'c:shares:timesCurrent'];
     const first = recorder([time]);
     await first.processor.handleShare(true, true, block);
     assert.deepEqual(first.errors, []);
-    const both = recorder([time, ['rename', 'c:shares:roundCurrent']]);
+    const both = recorder([time, ['renamenx', 'c:shares:roundCurrent']]);
     await both.processor.handleShare(true, true, block);
     assert.equal(both.errors.length, 1);
-    assert.match(both.errors[0], /rename c:shares:roundCurrent/);
+    assert.match(both.errors[0], /renamenx c:shares:roundCurrent/);
     assert.doesNotMatch(both.errors[0], /timesCurrent|hincrbyfloat/);
 
     const add = recorder([['hincrbyfloat', 'c:shares:roundCurrent']]);
     await add.processor.handleShare(true, true, block);
     assert.match(add.errors[0], /hincrbyfloat c:shares:roundCurrent/);
     assert.doesNotMatch(add.errors[0], /rename/);
+});
+
+test('a second solution of a height keeps the round of the first one', async () => {
+    const { processor, executions, errors } = recorder();
+    const share = (worker, difficulty) =>
+        processor.handleShare(true, false, { worker, difficulty });
+    await share('a.1', 3);
+    await share('b.1', 5);
+    await processor.handleShare(true, true, { ...block, worker: 'a.1' });
+    await share('b.1', 0.5);
+    const twin = { ...block, worker: 'a.1', blockHash: 'abd' };
+    await processor.handleShare(true, true, twin);
+    await share('b.1', 2);
+    await processor.handleShare(true, true, { ...twin, height: 22 });
+    assert.deepEqual(errors, []);
+
+    // what Redis makes of the commands
+    const hashes = {};
+    const pending = [];
+    for (const [name, key, ...rest] of executions.flat()) {
+        if (name === 'hincrbyfloat') {
+            hashes[key] ??= {};
+            hashes[key][rest[0]] = (hashes[key][rest[0]] ?? 0) + +rest[1];
+        } else if (name.startsWith('rename') && hashes[key]) {
+            if (name === 'renamenx' && hashes[rest[0]]) continue;
+            hashes[rest[0]] = hashes[key];
+            delete hashes[key];
+        } else if (name === 'sadd') pending.push(rest[0].split(':')[2]);
+    }
+    assert.deepEqual(pending, ['21', '21', '22']);
+    assert.deepEqual(hashes, {
+        'c:shares:round21': { 'a.1': 4.25, 'b.1': 5 },
+        'c:shares:round22': { 'a.1': 2.5, 'b.1': 2.5 }
+    });
 });
 
 test('missing shares keep paying blocks pending, not orphans; PPLNT times and payment limit', () => {

@@ -1,5 +1,6 @@
-// Module hooks run on a thread of their own. This file imports nothing: on Node 22 a require() of an
-// ES module fails on that thread, and the real modules behind the mocks make such a require().
+// Hooks registered with module.register() run on a separate thread. Keep this
+// file import-free: registering paymentMocks.mjs itself as the hook module
+// caused ERR_METHOD_NOT_IMPLEMENTED in resolveSync() on Node 22.
 const mocks = new URL('./paymentMocks.mjs', import.meta.url).href;
 
 // Redirect only the pool's external clients. Keep the payment guard and its
