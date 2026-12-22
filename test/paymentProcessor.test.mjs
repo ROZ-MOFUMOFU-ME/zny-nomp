@@ -4,7 +4,7 @@ import { register } from 'node:module';
 import { EventEmitter } from 'node:events';
 import { clients } from './paymentMocks.mjs';
 
-register('./paymentMocks.mjs', import.meta.url);
+register('./paymentHooks.mjs', import.meta.url);
 const { default: PaymentProcessor } = await import('../libs/paymentProcessor.js');
 const { default: PoolWorker } = await import('../libs/poolWorker.js');
 

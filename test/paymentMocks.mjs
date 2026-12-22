@@ -1,17 +1,4 @@
-// Redirect only the pool's external clients. Keep the payment guard and its
-// command serialization in the test, without starting Stratum's network jobs.
-export function resolve(specifier, context, nextResolve) {
-    if (
-        specifier === 'stratum-pool' ||
-        specifier === './redisUtil.js' ||
-        (specifier === 'stratum-pool/lib/util.js' &&
-            context.parentURL.endsWith('/libs/shareProcessor.js'))
-    )
-        return { url: import.meta.url, shortCircuit: true };
-    return nextResolve(specifier, context);
-}
-
-// Simulate a converter that throws even after the prefix check succeeded.
+// What the hooks in paymentHooks.mjs put in place of the pool's external clients.
 export { addressToScript } from 'stratum-pool/lib/util.js';
 export function addressFromEx() {
     throw new Error('conversion failed');
