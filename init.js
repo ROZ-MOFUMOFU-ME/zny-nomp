@@ -586,7 +586,7 @@ const spawnPoolWorkers = function () {
                                 );
                             } else {
                                 // they just re-joined the pool
-                                _lastStartTimes[workerAddress] = now;
+                                _lastStartTimes[msg.coin][workerAddress] = now;
                                 logger.debug(
                                     'PPLNT',
                                     msg.coin,
@@ -636,6 +636,14 @@ const startCliListener = function () {
             logger.debug('Master', 'CLI', text);
         })
         .on('command', function (command, params, options, reply) {
+            // every command is for a coin; without its name the pool workers died
+            if (
+                ['blocknotify', 'coinswitch', 'reloadpool'].includes(command) &&
+                typeof params[0] !== 'string'
+            ) {
+                reply(command + ': no coin name');
+                return;
+            }
             switch (command) {
                 case 'blocknotify':
                     Object.keys(cluster.workers).forEach(function (id) {

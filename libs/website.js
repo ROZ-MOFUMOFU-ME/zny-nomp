@@ -288,9 +288,9 @@ export default function (logger) {
     };
 
     var minerpage = function (req, res, next) {
-        var address = req.params.address || null;
-        if (address != null) {
-            address = address.split('.')[0];
+        var address = (req.params.address || '').split('.')[0];
+        // the page shows it as it came
+        if (/^[\w:-]+$/.test(address)) {
             portalStats.getBalanceByAddress(address, function () {
                 processTemplates();
                 res.header('Content-Type', 'text/html');
@@ -454,7 +454,10 @@ export default function (logger) {
             app.listen(
                 portalConfig.website.port,
                 portalConfig.website.host,
-                function () {
+                function (error) {
+                    // Express 5 hands it over instead of throwing. The process
+                    // ends, and the master starts the next one.
+                    if (error) throw error;
                     logger.debug(
                         logSystem,
                         'Server',

@@ -1090,8 +1090,9 @@ function SetupForPool(logger, poolOptions, setupFinished) {
                     satoshisToCoins(worker.balanceChange)
                 ]);
             }
-            // update payouts
-            if ((worker.sent || 0) > 0) {
+            // update payouts (a debt takes off what was booked by hand for
+            // the payment that made it)
+            if ((worker.sent || 0) !== 0) {
                 workerPayoutsCommand.push([
                     'hincrbyfloat',
                     coin + ':payouts',
@@ -1252,17 +1253,20 @@ function SetupForPool(logger, poolOptions, setupFinished) {
      * by default), and a node forgets a transaction that is in no block for two weeks. Nobody gets those coins. So at the end of
      * each run the node gets such transactions again, as they are: the same txid with the same inputs, nobody is paid twice.
      * Only those that are in the books: what becomes of a payment that is not there yet is for sending.settle().
-     * Whatever fails here is logged, and the payments go on.
+     * Whatever fails here is logged, and the payments go on. Calls back with false when something did: then a payment of the
+     * books may still not be out.
      */
     function sendAgain(done) {
         var over = false;
+        var allOut = true;
         function end() {
             if (over) return;
             over = true;
             clearTimeout(limit);
-            done();
+            done(allOut);
         }
         function failed(what, result) {
+            allOut = false;
             logger.error(
                 logSystem,
                 logComponent,
@@ -1332,6 +1336,7 @@ function SetupForPool(logger, poolOptions, setupFinished) {
                                     );
                                 })
                             ) {
+                                allOut = false;
                                 logger.error(
                                     logSystem,
                                     logComponent,
@@ -1370,6 +1375,7 @@ function SetupForPool(logger, poolOptions, setupFinished) {
                             }, 0);
                             // a high fee is what this is for, but not any fee
                             if (!(Math.abs(t.fee) <= pays * 0.01)) {
+                                allOut = false;
                                 logger.error(
                                     logSystem,
                                     logComponent,
@@ -1388,7 +1394,8 @@ function SetupForPool(logger, poolOptions, setupFinished) {
                                 'sendrawtransaction',
                                 [t.hex, true],
                                 function (sent) {
-                                    if (!sent || sent.error)
+                                    if (!sent || sent.error) {
+                                        allOut = false;
                                         logger.error(
                                             logSystem,
                                             logComponent,
@@ -1399,7 +1406,7 @@ function SetupForPool(logger, poolOptions, setupFinished) {
                                                     sent && sent.error
                                                 )
                                         );
-                                    else
+                                    } else
                                         logger.special(
                                             logSystem,
                                             logComponent,
@@ -1515,6 +1522,8 @@ function SetupForPool(logger, poolOptions, setupFinished) {
 
         // how many payments the books had when this run read the balances
         var paymentsBefore;
+        // the wallet has less than it owes: this run pays nobody
+        var shortOfFunds = false;
 
         async.waterfall(
             [
@@ -2125,7 +2134,11 @@ function SetupForPool(logger, poolOptions, setupFinished) {
                                                     'Error checking pool balance before processing payments.'
                                                 );
                                                 return callback(true);
-                                            } else if (tBalance < totalOwed) {
+                                            } else if (
+                                                // just enough does not pay the fee
+                                                totalOwed > 0 &&
+                                                tBalance <= totalOwed
+                                            ) {
                                                 logger.error(
                                                     logSystem,
                                                     logComponent,
@@ -2139,6 +2152,7 @@ function SetupForPool(logger, poolOptions, setupFinished) {
                                                         ) +
                                                         '); possibly waiting for txs.'
                                                 );
+                                                shortOfFunds = true;
                                                 performPayment = false;
                                             } else if (tBalance > totalOwed) {
                                                 performPayment = true;
@@ -2588,8 +2602,23 @@ function SetupForPool(logger, poolOptions, setupFinished) {
                If not sending the balance, the differnce should be +(the amount they earned this round)
             */
                 function (workers, rounds, addressAccount, callback) {
-                    var tries = 0;
+                    // one more for each time that the rewards are decreased
+                    var tries = 1;
+                    // what the daemon calls the addresses, once it has refused a
+                    // payment: null for one that is none
+                    var payees = null;
                     var trySend = function (withholdPercent) {
+                        // What an entry gives its address: its balance and its
+                        // reward, less what is withheld for the fee. A debt
+                        // (below 0) counts whole.
+                        var toSendOf = function (worker) {
+                            return Math.round(
+                                Math.min(worker.balance, 0) +
+                                    (Math.max(worker.balance, 0) +
+                                        worker.reward) *
+                                        (1 - withholdPercent)
+                            );
+                        };
                         var addressAmounts = {};
                         var balanceAmounts = {};
                         var shareAmounts = {};
@@ -2598,9 +2627,6 @@ function SetupForPool(logger, poolOptions, setupFinished) {
                         var totalSent = 0;
                         var totalShares = 0;
 
-                        // track attempts made, calls to trySend...
-                        tries++;
-
                         // total up miner's balances
                         for (var w in workers) {
                             var worker = workers[w];
@@ -2608,11 +2634,10 @@ function SetupForPool(logger, poolOptions, setupFinished) {
                             worker.balance = worker.balance || 0;
                             worker.reward = worker.reward || 0;
                             // get miner payout totals
-                            var toSendSatoshis = Math.round(
-                                (worker.balance + worker.reward) *
-                                    (1 - withholdPercent)
-                            );
+                            var toSendSatoshis = toSendOf(worker);
                             var address = payoutAddress(w, poolOptions.address);
+                            if (payees && address in payees)
+                                address = payees[address];
                             worker.address = address;
                             if (!address) {
                                 logger.error(
@@ -2623,14 +2648,11 @@ function SetupForPool(logger, poolOptions, setupFinished) {
                                 );
                                 continue;
                             }
-                            if (
-                                minerTotals[address] != null &&
-                                minerTotals[address] > 0
-                            ) {
-                                minerTotals[address] += toSendSatoshis;
-                            } else {
-                                minerTotals[address] = toSendSatoshis;
-                            }
+                            // An entry below 0 is a debt: a payment that was
+                            // booked by hand. It counts against the other
+                            // entries of the address, here and in the amount.
+                            minerTotals[address] =
+                                (minerTotals[address] || 0) + toSendSatoshis;
                         }
                         // now process each workers balance, and pay the miner
                         for (var w in workers) {
@@ -2642,10 +2664,7 @@ function SetupForPool(logger, poolOptions, setupFinished) {
                                 worker.balanceChange = worker.reward;
                                 continue;
                             }
-                            var toSendSatoshis = Math.round(
-                                (worker.balance + worker.reward) *
-                                    (1 - withholdPercent)
-                            );
+                            var toSendSatoshis = toSendOf(worker);
                             // if miners total is enough, go ahead and add this worker balance
                             if (minerTotals[address] >= minPaymentSatoshis) {
                                 totalSent += toSendSatoshis;
@@ -2654,23 +2673,14 @@ function SetupForPool(logger, poolOptions, setupFinished) {
                                 worker.balanceChange =
                                     Math.min(worker.balance, toSendSatoshis) *
                                     -1;
-                                if (
-                                    addressAmounts[address] != null &&
-                                    addressAmounts[address] > 0
-                                ) {
-                                    addressAmounts[address] = coinsRound(
-                                        addressAmounts[address] + worker.sent
-                                    );
-                                } else {
-                                    addressAmounts[address] = worker.sent;
-                                }
-                            } else {
-                                // add to balance, not enough minerals
-                                worker.sent = 0;
-                                worker.balanceChange = Math.max(
-                                    toSendSatoshis - worker.balance,
-                                    0
+                                addressAmounts[address] = coinsRound(
+                                    (addressAmounts[address] || 0) + worker.sent
                                 );
+                            } else {
+                                // add to balance, not enough minerals: all of
+                                // it, also when less is paid for the fees
+                                worker.sent = 0;
+                                worker.balanceChange = worker.reward;
                                 // track balance changes
                                 if (worker.balanceChange > 0) {
                                     if (
@@ -2800,6 +2810,7 @@ function SetupForPool(logger, poolOptions, setupFinished) {
                                                 ) +
                                                 '% and retrying'
                                         );
+                                        tries++;
                                         trySend(higherPercent);
                                         return;
                                     }
@@ -2814,6 +2825,20 @@ function SetupForPool(logger, poolOptions, setupFinished) {
                                         'Error sending payments ' +
                                             error.message
                                     );
+                                    // One name that is no address (-5), or one
+                                    // address in two spellings (-8), and the daemon
+                                    // refuses the payments of everyone, run after run.
+                                    if (
+                                        !payees &&
+                                        [-5, -8].includes(error.code)
+                                    ) {
+                                        askPayees(function (answers) {
+                                            if (!answers) return callback(true);
+                                            payees = answers;
+                                            trySend(withholdPercent);
+                                        });
+                                        return;
+                                    }
                                     // payment failed, prevent updates to redis
                                     callback(true);
                                 },
@@ -2829,8 +2854,71 @@ function SetupForPool(logger, poolOptions, setupFinished) {
                             );
                     };
 
-                    // attempt to send any owed payments
-                    trySend(0);
+                    // Asks the daemon about the addresses of all workers, also of
+                    // those below the minimum: together with another spelling they
+                    // may reach it. Calls back with what it calls each of them, or
+                    // with nothing when that changes nothing (or it did not say).
+                    var askPayees = function (done) {
+                        var addresses = Array.from(
+                            new Set(
+                                Object.keys(workers).map(function (w) {
+                                    return payoutAddress(
+                                        w,
+                                        poolOptions.address
+                                    );
+                                })
+                            )
+                        ).filter(Boolean);
+                        startRPCTimer();
+                        daemon.batchCmd(
+                            addresses.map(function (address) {
+                                return ['validateaddress', [address]];
+                            }),
+                            function (error, answers) {
+                                endRPCTimer();
+                                var known = {};
+                                var asked =
+                                    !error &&
+                                    Array.isArray(answers) &&
+                                    answers.length === addresses.length &&
+                                    answers.every(function (answer, i) {
+                                        var result = answer && answer.result;
+                                        if (
+                                            !result ||
+                                            typeof result.isvalid !== 'boolean'
+                                        )
+                                            return false;
+                                        known[addresses[i]] = result.isvalid
+                                            ? result.address || addresses[i]
+                                            : null;
+                                        return true;
+                                    });
+                                done(
+                                    asked &&
+                                        addresses.some(function (address) {
+                                            return known[address] !== address;
+                                        })
+                                        ? known
+                                        : null
+                                );
+                            }
+                        );
+                    };
+
+                    // attempt to send any owed payments. A debt has to count
+                    // against every spelling of its address, so with one in the
+                    // books the daemon is asked before the first try.
+                    var inDebt = Object.keys(workers).some(function (w) {
+                        return (
+                            workers[w].balance < 0 &&
+                            payoutAddress(w, poolOptions.address)
+                        );
+                    });
+                    if (!inDebt) return trySend(0);
+                    askPayees(function (answers) {
+                        payees = answers;
+                        trySend(0);
+                    });
                 },
 
                 /*
@@ -2859,13 +2947,19 @@ function SetupForPool(logger, poolOptions, setupFinished) {
                                     'Could not write the books of this run: ' +
                                         error.message
                                 );
-                                callback();
+                                callback(true);
                             }
                         );
                 }
             ],
-            function () {
-                var finish = function () {
+            function (error) {
+                var finish = function (allOut) {
+                    // when a run last came to its end with nothing wrong, for
+                    // whoever watches the payments (/api/health)
+                    if (!error && !shortOfFunds && allOut)
+                        redisClient
+                            .hSet(coin + ':stats', 'lastPaymentRun', Date.now())
+                            .catch(function () {});
                     paymentInterval = setTimeout(
                         processPayments,
                         paymentIntervalSecs * 1000
@@ -2885,7 +2979,7 @@ function SetupForPool(logger, poolOptions, setupFinished) {
                     );
                 };
                 // a payment that expires cannot be sent again: sending.settle() makes it anew when it is over
-                if (txExpires) finish();
+                if (txExpires) finish(true);
                 else sendAgain(finish);
             }
         );

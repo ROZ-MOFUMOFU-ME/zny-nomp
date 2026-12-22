@@ -496,7 +496,10 @@ Besides the stats endpoints (see `/api`), the portal exposes:
   per-symbol fallback).
 - `GET /api/metrics` — Prometheus exposition-format metrics (pool/algo
   hashrate, shares, blocks, network stats, prices).
-- `GET /api/health` — readiness probe (`200` ok / `503` degraded).
+- `GET /api/health` — readiness probe (`200` ok / `503` degraded). `payments` has, for each coin, the unix
+  time its payment run last came to its end, whether or not anybody was to be paid. A run does not count
+  when it failed, was short of funds, or has left a payment that did not go out. When the time falls some
+  intervals behind, look at the log: payments stand still.
 
 ###### Optional enhancements for your awesome new mining pool server setup:
 

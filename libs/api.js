@@ -108,11 +108,12 @@ export default function (logger, portalConfig, poolConfigs) {
                     if (url_parms.length > 0) {
                         var history = {};
                         var workers = {};
-                        var address = url_parms[1] || null;
+                        // make sure it is just the miners address
+                        var address = url_parms[1].split('.')[0];
                         //res.end(portalStats.getWorkerStats(address));
-                        if (address != null && address.length > 0) {
-                            // make sure it is just the miners address
-                            address = address.split('.')[0];
+                        // nothing else: an empty one was everyone's, and
+                        // Redis reads *, ? and [ as a pattern
+                        if (/^[\w:-]+$/.test(address)) {
                             // get miners balance along with worker balances
                             portalStats.getBalanceByAddress(
                                 address,

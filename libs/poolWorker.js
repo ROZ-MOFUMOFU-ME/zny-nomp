@@ -96,6 +96,7 @@ export default function (logger) {
                         function (miner, cback) {
                             // relinquish miners that are attached to one of the "Auto-switch" ports and leave the others there.
                             cback(
+                                null,
                                 proxyPorts.indexOf(
                                     miner.client.socket.localPort.toString()
                                 ) !== -1
@@ -231,8 +232,11 @@ export default function (logger) {
 
         var pool = Stratum.createPool(poolOptions, authorizeFN, logger); // factory method on imported namespace
         pool.on('share', function (isValidShare, isValidBlock, data) {
+            // The rig name is the miner's own text. The colon parts the fields of
+            // a record, and the pages show the name as it is.
             if (data.worker != undefined)
-                data.worker = data.worker.replace(/:/g, '-');
+                // eslint-disable-next-line no-control-regex
+                data.worker = data.worker.replace(/[\x00-\x1f:<>"'`&\\]/g, '-');
 
             var shareData = JSON.stringify(data);
 

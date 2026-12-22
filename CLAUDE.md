@@ -57,7 +57,7 @@ node scripts/cli.js <command>   # 稼働中のポータルに CLI ポート経�
 
 - **プールワーカー** (`libs/poolWorker.js`) — `clustering.forks` 数だけ fork され、各 fork が有効なプールごとに `stratum-pool` インスタンスを1つ実行します。シェア／ブロックはプールの `share` イベント経由で届き、`libs/shareProcessor.js` が Redis に書き込みます。プール設定で MPOS モードを有効にした場合は `libs/mposCompatibility.js` 経由で MySQL に書き込みます。
 - **支払い処理** (`libs/paymentProcessor.js`) — 最大のモジュール。一定間隔で Redis からシェアデータを読み、デーモン RPC でブロックの承認を確認し、支払いを送金します。
-- **Website** (`libs/website.js`) — `website/` の `dot` テンプレートをレンダリングする Express 5 サーバー。JSON API は `libs/api.js`（統計系に加え `/api/prices`・`/api/metrics`〔Prometheus, `libs/metrics.js`〕・`/api/health`〔`libs/health.js`〕）と `libs/workerapi.js`、Redis からの統計集計は `libs/stats.js`（最新価格を `stats.prices` に付与）。
+- **Website** (`libs/website.js`) — `website/` の `dot` テンプレートをレンダリングする Express 5 サーバー。JSON API は `libs/api.js`（統計系に加え `/api/prices`・`/api/metrics`〔Prometheus, `libs/metrics.js`〕・`/api/health`〔`libs/health.js`。`payments` に、支払いの回が最後まで終わった時刻をコインごとに載せる〕）と `libs/workerapi.js`、Redis からの統計集計は `libs/stats.js`（最新価格を `stats.prices` に付与）。
 - **価格フィード** (`libs/priceFeed.js`) — CoinGecko / CoinPaprika から定期的に価格を取得し（`libs/priceProviders.js` のプラガブルなプロバイダ群＋シンボル単位フォールバック）、Redis の `priceFeed:prices` に格納します。Node のグローバル `fetch` を使用（新規依存なし）。デフォルト無効（`priceFeed.enabled`）。
 - **プロフィットスイッチャー** (`libs/profitSwitch.js`) — 同一アルゴリズムのコイン間でハッシュパワーを切り替えます。価格は Redis の `priceFeed:prices` から読み、`reward × price / difficulty` で最良コインを選び、CLI の `coinswitch` 経路（`scripts/cli.js` と同形式）で切り替えます。純粋な選定ロジックは `libs/profitSwitchLogic.js` に分離（テスト可能）。デフォルト無効・価格フィード前提。
 - **CLI リスナー** (`libs/cliListener.js`) — `scripts/cli.js` からのコマンドを受け付ける TCP ポート（例: デーモンの `blocknotify` フックからのブロック通知）。

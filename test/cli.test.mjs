@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import net from 'node:net';
+import CliListener from '../libs/cliListener.js';
 
 let run = 0;
 async function invoke(t, config, ...args) {
@@ -119,3 +120,44 @@ for (const port of ['', 'abc', '1.5', '12x', '12=3', '-1', '0', '65536']) {
         assert.equal(net.connect.mock.callCount(), 0);
     });
 }
+
+test('a line that nobody can take costs its connection only', async (t) => {
+    let server;
+    const { createServer } = net;
+    t.mock.method(net, 'createServer', (handler) => {
+        server = createServer(handler);
+        return server;
+    });
+    t.after(() => server.close());
+    const listener = new CliListener(0);
+    const logs = [];
+    const started = new Promise((resolve) =>
+        listener.on('log', (text) => {
+            logs.push(text);
+            if (text.startsWith('CLI listening')) resolve();
+        })
+    );
+    listener.on('command', (command, params, options, reply) => {
+        if (command === 'boom') throw new Error('no such switch');
+        reply(JSON.stringify([command, params, options]));
+    });
+    listener.start();
+    await started;
+    const say = (line) =>
+        new Promise((resolve, reject) => {
+            const socket = net.connect(server.address().port, '127.0.0.1');
+            let reply = '';
+            socket.on('data', (data) => (reply += data));
+            socket.on('close', () => resolve(reply));
+            socket.on('error', reject);
+            socket.write(line);
+        });
+    for (const line of ['no json', 'null', '{"command":"boom"}'])
+        assert.match(await say(line + '\n'), /^failed: /, line);
+    assert.equal(logs.filter((l) => l.includes('command failed')).length, 3);
+    assert.equal(
+        await say('{"command":"blocknotify","params":["coin","hash"]}\n'),
+        '["blocknotify",["coin","hash"],{}]'
+    );
+    assert.equal(await say('{"command":"x"}\n'), '["x",[],{}]');
+});

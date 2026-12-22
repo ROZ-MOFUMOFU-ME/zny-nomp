@@ -32,6 +32,15 @@ test('buildHealth: degraded when the snapshot is stale', () => {
     assert.equal(h.statsAgeSeconds, 1000);
 });
 
+test('buildHealth: when the payments of each coin last came to their end', () => {
+    const run = (lastPaymentRun) => ({ poolStats: { lastPaymentRun } });
+    const pools = { a: run('1766400000123'), b: run(0), c: {} };
+    assert.deepEqual(buildHealth({ time: 1000, pools }, 1000000).payments, {
+        a: 1766400000
+    });
+    assert.deepEqual(buildHealth().payments, {});
+});
+
 test('buildHealth: rounds uptime and is safe on no args', () => {
     assert.equal(
         buildHealth({ time: 1000 }, 1000000, 123.7, 900).uptimeSeconds,
